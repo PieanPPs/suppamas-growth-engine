@@ -196,8 +196,13 @@ function normalizeIndicatorCode(raw: string): string {
 /** ดึงชื่อมาตรฐาน (เช่น "ต 1.2") จากวงเล็บที่ AI เขียนต่อท้ายรหัสในบรรทัด "ตัวชี้วัด:" —
  * เก็บแยกจาก indicator_code เพื่อให้แยกตัวชี้วัดที่ใช้เลขเดียวกันแต่มาตรฐานต่างกันได้ */
 function extractStandard(raw: string): string | null {
-  const m = raw.match(/มาตรฐาน\s*([^)]+)\)?/)
-  return m ? m[1].trim() : null
+  // Prompted format is "(มาตรฐาน ค 2.1)" but AI tools sometimes drop the "มาตรฐาน" word and
+  // just write "(ค 2.1)" — accept whatever's in the parens either way, stripping the prefix
+  // if it's there, rather than silently losing the standard tag on that deviation.
+  const m = raw.match(/\(([^)]+)\)/)
+  if (!m) return null
+  const inner = m[1].replace(/^มาตรฐาน\s*/, '').trim()
+  return inner || null
 }
 
 /** ถ้าเฉลยขึ้นต้นด้วยตัวเลือกปรนัยตามด้วยตัวคั่น/จบบรรทัด (เช่น "ก" "ข." "ค) เพราะ...") เก็บแค่ตัวอักษร — กัน AI แถมคำอธิบายท้ายเฉลย */
@@ -287,8 +292,16 @@ export function parseExamText(text: string): { items: ParsedExamItem[]; warnings
         }
         break
       }
-      // continuation line (โจทย์/ตัวเลือกหลายบรรทัด)
-      if (!hit && lastField) {
+      if (hit) continue
+      // Some AI tools skip the "คำถาม:" label entirely and just write the question text
+      // as a bare line (right after "ข้อ N" / "ตัวชี้วัด: ..."). Without this, that line had
+      // nowhere to go but a continuation of indicator_code, leaving item.question empty —
+      // which silently drops the whole item further down ("นำเข้า 0 ข้อ" with no explanation).
+      if (!item.question) {
+        item.question = line
+        lastField = 'question'
+      } else if (lastField && lastField !== 'indicator_code') {
+        // continuation line (โจทย์/ตัวเลือกหลายบรรทัด) — indicator_code is always one line
         item[lastField] = (((item[lastField] as string | null) ?? '') + ' ' + line).trim() as never
       }
     }
