@@ -251,11 +251,56 @@ export function latexToPlainText(text: string): string {
   return s
 }
 
+/** แยกตัวเลือก ก ข ค ง ที่ถูกบีบอยู่ในบรรทัดโจทย์เดียวกัน ("... ก: 3/8 ข: 8/3 ค: 5/8 ง: 3/5")
+ * ค้นตามลำดับ ก→ข→ค→ง เท่านั้น กันตัวอักษรโดดๆ ในเนื้อโจทย์ถูกตัดผิดที่ */
+function splitInlineChoices(seg: string): string {
+  const cuts: number[] = []
+  let pos = 0
+  for (const letter of ['ก', 'ข', 'ค', 'ง']) {
+    const re = new RegExp(`(?:^|\\s)${letter}\\s*[:：.)\\]]\\s`, 'g')
+    re.lastIndex = pos
+    const m = re.exec(seg)
+    if (!m) break
+    const at = m[0].startsWith(letter) ? m.index : m.index + 1
+    cuts.push(at)
+    pos = at + 1
+  }
+  if (cuts.length < 2) return seg
+  const parts = [seg.slice(0, cuts[0]).trimEnd()]
+  cuts.forEach((c, i) => parts.push(seg.slice(c, cuts[i + 1] ?? seg.length).trim()))
+  return parts.join('\n')
+}
+
+/**
+ * AI บางตัว (เจอจริงกับ ChatGPT) บีบทั้งข้อไว้บรรทัดเดียว:
+ *   "ข้อ: 1 ตัวชี้วัด: ป.3/1 (มาตรฐาน ค 1.1) คำถาม: ... ก: ... ข: ... เฉลย: ข"
+ * แต่ LABELS ด้านล่างจับเฉพาะต้นบรรทัด (^) ทำให้เห็นแค่ "ข้อ: 1" แล้วทิ้งที่เหลือ → โจทย์ว่าง →
+ * ทุกข้อถูกกรองทิ้ง "นำเข้า 0 ข้อ" — แตกกลับเป็นหลายบรรทัดก่อน parse
+ */
+function explodeInlineLabels(text: string): string {
+  // หัวข้อถัดไปติดอยู่บรรทัดเดียวกับข้อก่อนหน้า (ไม่มีขึ้นบรรทัดใหม่เลย)
+  const withHeaders = text.replace(
+    /(\S)[ \t]+(?=ข้อ(?:ที่)?\s*[:：.]?\s*\d+\s*(?:ตัวชี้วัด|คำถาม)\s*[:：])/g, '$1\n'
+  )
+  const LABEL = /(?:ตัวชี้วัด|คำถาม|เฉลย)\s*[:：]/g
+  return withHeaders.split('\n').map(line => {
+    // บรรทัดปกติมี label ได้อย่างมาก 1 ตัวต่อบรรทัด — 2 ตัวขึ้นไปแปลว่าถูกบีบ
+    if ((line.match(LABEL) ?? []).length < 2) return line
+    return line.trim()
+      .replace(/[ \t]+(?=(?:ตัวชี้วัด|คำถาม|เฉลย)\s*[:：])/g, '\n')
+      .split('\n')
+      .map(seg => /^คำถาม\s*[:：]/.test(seg) ? splitInlineChoices(seg) : seg)
+      .join('\n')
+  }).join('\n')
+}
+
 /** แตกข้อความที่วางกลับจากเว็บ AI (หรือข้อสอบเก่าที่จัดรูปแบบเดียวกัน) เป็นรายข้อ */
 export function parseExamText(text: string): { items: ParsedExamItem[]; warnings: string[] } {
   const warnings: string[] = []
   // Strip markdown heading markers (## ### etc.) that Gemini/Claude prepend to lines
-  const cleaned = latexToPlainText(text.replace(/\r/g, '')).replace(/^#{1,6}\s+/gm, '')
+  const cleaned = explodeInlineLabels(
+    latexToPlainText(text.replace(/\r/g, '')).replace(/^#{1,6}\s+/gm, '')
+  )
   let blocks = cleaned.split(/^\s*-{3,}\s*$/m).map(b => b.trim()).filter(Boolean)
   // Fallback: no --- found → split by "ข้อ: N" line starts so AI output without separators still parses
   if (blocks.length <= 1) {
